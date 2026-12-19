@@ -1,10 +1,10 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from . import sciworld
-from .sciworld_light import NOTICE, OBJECTS, ROOMS, translators
-from .test_sciworld import FakeEnv, config
-from .run import parse_args
+from ablation import sciworld
+from experiments.sciworld_custom.translator import NOTICE, OBJECTS, ROOMS, translators
+from ablation.test_sciworld import FakeEnv, config
+from ablation.run import parse_args
 
 
 class LightTests(unittest.TestCase):

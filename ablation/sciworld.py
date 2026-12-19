@@ -7,7 +7,6 @@ from pathlib import Path
 
 from openai import APIStatusError
 
-from .sciworld_light import NOTICE, translators
 from .feedback import format_feedback
 from .reward_polarity import shown_reward
 from .sciworld_resume import (API400_FIRST_STEP_RETRY_DELAYS, api400_backtrack_limit,
@@ -164,6 +163,8 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
     task_description = env.env.taskdescription()
     prefix = config.task_prompt_cot.format(available_actions=config.available_actions)
     if light:
+        from experiments.sciworld_custom.translator import NOTICE, translators
+
         encode, decode = translators(env.task.sub_task_name)
         prefix = NOTICE + "\n" + encode(prefix)
         task_description = encode(task_description)

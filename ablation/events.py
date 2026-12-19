@@ -35,10 +35,16 @@ def write_json_atomic(path: Path, value: dict, *, durable: bool = True, indent: 
             temporary.unlink(missing_ok=True)
 
 
+CUSTOM_SCIWORLD_OUTPUTS = Path(__file__).resolve().parents[1] / "experiments" / "sciworld_custom" / "outputs"
+
+
 class EventLog:
     def __init__(self, task: str, model_alias: str, feedback: str, config: dict):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        self.path = OUTPUT_ROOT / task / model_alias / feedback
+        root = OUTPUT_ROOT / task
+        if task == "sciworld" and config.get("sciworld_variant") == "light10":
+            root = CUSTOM_SCIWORLD_OUTPUTS / "light10"
+        self.path = root / model_alias / feedback
         polarity = config.get("reward_polarity", "normal")
         if polarity != "normal":
             self.path /= polarity

@@ -20,7 +20,9 @@ This repository contains the code for reproducing the results in the paper "Rewa
 │   │   ├── creative_writing_icrl.py     # ICRL (main method)
 │   │   └── baselines/                   # Reflexion, Self-Refine, CoT, etc.
 │   ├── math/                             # Math Competitions (AIME/HMMT)
-│   └── sciworld/                         # ScienceWorld
+│   ├── game24_custom/                    # Hidden-rule Game of 24
+│   ├── sciworld/                         # ScienceWorld
+│   └── sciworld_custom/                  # ScienceWorld vocabulary variants
 ├── analysis/                             # Analysis experiments & visualization
 │   ├── attention_analysis/               # Reward-sensitive attention heads
 │   ├── beyond_parametric_knowledge/      # ArXiv abstract generation
@@ -109,6 +111,8 @@ For Creative Writing, add `--writing-seed-policy judged` to the matched normal r
 To run all three tasks with one Cliproxy model and numeric feedback, use `--task all --model gpt6luna --provider cliproxy --feedback numeric --reward-polarity flipped`. For its new matched normal run, use the same command without `--reward-polarity flipped` and add `--game24-demo-policy unscored --writing-seed-policy judged`. You can instead select one task at a time; the runner saves each condition separately.
 
 The judge or environment still produces the **true** `reward` used in plots and the dashboard. New events also store numeric `shown_reward` and its language-rendered `display_reward`, which are what the model sees. Game24 reverses valid intermediate scores with `3 - reward` and the final score with `10 - reward`; its shown attempt total is the sum of the four shown step scores. Creative Writing uses `11 - reward` for valid 1–10 scores. ScienceWorld uses `-reward` for each environment score change and for the attempt total. Malformed Game24 generations and invalid judge responses retain zero feedback and their failure status. The flipped output directory adds `/flipped/` between the feedback name and run ID, and both Game24 and ScienceWorld resume read the saved polarity and policies. Do not resume a normal run to create a flipped condition.
+
+For the [ScienceWorld light10 experiment](experiments/sciworld_custom/README.md), set `SCIWORLD_VARIANT=light10` on the ScienceWorld jobs below. New light10 runs go to `experiments/sciworld_custom/outputs/light10/`. The dashboard includes both locations.
 
 For the ScienceWorld GPT-6 Luna flipped-reward experiment on Slurm, submit from the repository root:
 

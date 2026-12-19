@@ -150,4 +150,4 @@ SCIWORLD_VARIANT=light10 sbatch jobs/sciworld_luna_normal.sbatch
 
 The same environment variable works with the flipped, random and empty jobs. Omit it for baseline. Resume with `python -m ablation.run --resume <run-directory>`. The saved configuration selects the vocabulary automatically.
 
-See [the mapping](ablation/sciworld_light.py) and [offline tests](ablation/test_sciworld_light.py).
+See [the mapping](../configs/light10.json) and [offline tests](../tests/test_light10.py).

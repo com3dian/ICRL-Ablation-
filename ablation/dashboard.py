@@ -10,7 +10,7 @@ from threading import Lock
 
 from flask import Flask, abort, jsonify, render_template_string, request
 
-from .events import OUTPUT_ROOT
+from .events import CUSTOM_SCIWORLD_OUTPUTS, OUTPUT_ROOT
 
 DEFAULT_COMPLETION_ITERATION = 50
 HIDDEN_GAME24_TASK = "game24_hidden"
@@ -470,8 +470,12 @@ tick();setInterval(tick,2000);
 
 
 def _run_dir(run_id: str) -> Path:
-    path = (OUTPUT_ROOT / run_id).resolve()
-    if not path.is_relative_to(OUTPUT_ROOT.resolve()) or not (path / "config.json").is_file():
+    root = OUTPUT_ROOT
+    if run_id.startswith("sciworld_custom/"):
+        root = CUSTOM_SCIWORLD_OUTPUTS
+        run_id = run_id.removeprefix("sciworld_custom/")
+    path = (root / run_id).resolve()
+    if not path.is_relative_to(root.resolve()) or not (path / "config.json").is_file():
         abort(404)
     return path
 
@@ -655,14 +659,14 @@ def hidden_game24():
 @app.get("/api/runs")
 def runs():
     items = []
-    if OUTPUT_ROOT.exists():
-        for config_file in OUTPUT_ROOT.rglob("config.json"):
+    for prefix, root in (("", OUTPUT_ROOT), ("sciworld_custom/", CUSTOM_SCIWORLD_OUTPUTS)):
+        for config_file in root.rglob("config.json"):
             config = json.loads(config_file.read_text(encoding="utf-8"))
             run_dir = config_file.parent
             last_iteration = _last_completed_iteration(run_dir)
             completion_iteration = COMPLETION_ITERATIONS.get(config["task"], DEFAULT_COMPLETION_ITERATION)
             items.append({
-                "id": str(run_dir.relative_to(OUTPUT_ROOT)),
+                "id": prefix + str(run_dir.relative_to(root)),
                 "task": config["task"], **_run_settings(config),
                 "model_alias": config.get("model_alias", config["model"]),
                 "started_at": _started_at(run_dir, config_file),
