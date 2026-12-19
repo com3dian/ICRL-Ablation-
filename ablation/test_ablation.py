@@ -819,6 +819,7 @@ class FeedbackTests(unittest.TestCase):
                 self.assertEqual([run["status"] for run in runs],
                                  ["incomplete", "succeeded", "failed"])
                 self.assertEqual(runs[-1]["started_at"], "2026-10-15T08:57:03+00:00")
+                self.assertEqual(runs[-1]["display_name"], "GPT-6 Luna · Normal reward · Numeric feedback")
                 active_path = root / runs[0]["id"] / "events.jsonl"
                 with active_path.open("a", encoding="utf-8") as stream:
                     fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -828,33 +829,174 @@ class FeedbackTests(unittest.TestCase):
                 self.assertIn("new Date(r.started_at).toLocaleString()", page)
                 self.assertIn("esc(r.status)", page)
 
-    def test_dashboard_completion_filter_requires_completed_iteration_50(self):
+    def test_dashboard_completion_filter_uses_the_task_completion_iteration(self):
+        for task, final_iteration in (("game24", 50), ("sciworld", 39)):
+            with self.subTest(task=task), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                run_dir = root / task / "test" / "numeric" / "run"
+                run_dir.mkdir(parents=True)
+                (run_dir / "config.json").write_text(json.dumps({
+                    "task": task, "model": "test", "feedback": "numeric", "samples": 2,
+                    "rounds": final_iteration + 1,
+                }), encoding="utf-8")
+                summary = run_dir / "summary.json"
+                with patch.object(dashboard, "OUTPUT_ROOT", root):
+                    client = dashboard.app.test_client()
+                    for completed_rounds in (1, final_iteration, final_iteration + 1):
+                        with self.subTest(completed_rounds=completed_rounds):
+                            summary.write_text(json.dumps({"rounds_completed": completed_rounds}))
+                            run = client.get("/api/runs").json[0]
+                            self.assertTrue(run["finished"])
+                            self.assertEqual(run["reached_iteration_50"], completed_rounds > 50)
+                            self.assertEqual(run["reached_completion_iteration"],
+                                             completed_rounds > final_iteration)
+                    summary.unlink()
+                    event_path = run_dir / "events.jsonl"
+                    event_path.write_text(
+                        json.dumps({"event": "round_end", "round": final_iteration - 1}) + "\n"
+                        + json.dumps({"event": "attempt_end", "round": final_iteration,
+                                      "sample_id": 0, "detail": "x" * 10000}) + "\n"
+                    )
+                    self.assertFalse(client.get("/api/runs").json[0]["reached_completion_iteration"])
+                    with event_path.open("a") as stream:
+                        stream.write(json.dumps({"event": "round_end", "round": final_iteration}) + "\n")
+                    self.assertTrue(client.get("/api/runs").json[0]["reached_completion_iteration"])
+
+    def test_dashboard_loads_hidden_rule_game24_curves(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output_root = Path(temporary)
+            exports = output_root / "dashboard"
+            with patch.object(dashboard, "HIDDEN_GAME24_OUTPUTS", output_root):
+                client = dashboard.app.test_client()
+                self.assertEqual(client.get("/api/hidden-game24").json, [])
+
+                exports.mkdir()
+                base7 = {"model": "gemma4-26b", "variant": "official", "env": "base7"}
+                normal = {**base7, "env": "normal"}
+                (exports / "summary.json").write_text(json.dumps({"rows": [
+                    {**base7, "key": "gemma4-26b|official|base7", "rounds_done": 51},
+                    {**normal, "key": "gemma4-26b|official|normal", "rounds_done": 50},
+                ]}), encoding="utf-8")
+                (exports / "curves.json").write_text(json.dumps({"rows": [
+                    {**base7, "round": 50, "solve_pct": 12.5, "mean_reward": 4.25},
+                    {**normal, "round": 49, "solve_pct": 67, "mean_reward": 14.5},
+                    {**base7, "round": 0, "solve_pct": 1, "mean_reward": 1.1},
+                ]}), encoding="utf-8")
+
+                saved_run = output_root / "base7_cliproxy_gpt-6-luna"
+                saved_run.mkdir()
+                config_path = saved_run / "config.json"
+                config = {
+                    "model": "gpt-6-luna", "env": "base7", "prompt_variant": "official",
+                }
+                config_path.write_text(json.dumps(config), encoding="utf-8")
+                (saved_run / "summary.json").write_text(json.dumps([
+                    {"round": 50, "solve_rate": 0.02, "mean_reward": 1.07},
+                ]), encoding="utf-8")
+
+                completed, incomplete, luna = client.get("/api/hidden-game24").json
+                self.assertEqual(completed["task"], "game24_hidden")
+                self.assertEqual(completed["display_name"],
+                                 "Gemma 4 26B · Base 7 · Original prompt · Normal reward · Numeric feedback")
+                self.assertTrue(completed["reached_completion_iteration"])
+                self.assertFalse(incomplete["reached_completion_iteration"])
+                self.assertEqual([point["round"] for point in completed["rounds"]], [0, 50])
+                self.assertEqual(completed["rounds"][-1]["success"], {"mean": 12.5})
+                self.assertEqual(completed["rounds"][-1]["reward"], {"mean": 4.25})
+                self.assertEqual(incomplete["rounds"][0]["success"], {"mean": 67})
+                self.assertEqual(luna["model"], "gpt-6-luna")
+                self.assertEqual(luna["env"], "base7")
+                self.assertEqual(luna["variant"], "official")
+                self.assertEqual(luna["reward_condition"], "normal reward")
+                self.assertTrue(luna["reached_completion_iteration"])
+                self.assertEqual(luna["rounds"][0]["success"], {"mean": 2.0})
+                self.assertEqual(luna["rounds"][0]["reward"], {"mean": 1.07})
+
+                for overrides, label, feedback in (
+                    ({"reward_polarity": "flipped"}, "flipped reward", None),
+                    ({"reward_polarity": "random"}, "random reward", None),
+                    ({"reward_polarity": "normal", "feedback": "fr"}, "normal reward", "fr"),
+                    ({"reward_polarity": "empty"}, "no reward feedback", None),
+                    ({"no_reward": True}, "no reward feedback", None),
+                    ({"zero_reward": True}, "zero reward feedback", None),
+                ):
+                    with self.subTest(config=overrides):
+                        config_path.write_text(json.dumps({**config, **overrides}), encoding="utf-8")
+                        saved = client.get("/api/hidden-game24").json[-1]
+                        self.assertEqual(saved["reward_condition"], label)
+                        self.assertEqual(saved["feedback"], feedback)
+
+    def test_dashboard_separates_explicit_base7_from_hidden_runs(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            run_dir = root / "game24" / "test" / "numeric" / "run"
-            run_dir.mkdir(parents=True)
-            (run_dir / "config.json").write_text(json.dumps({
-                "task": "game24", "model": "test", "feedback": "numeric", "samples": 2,
-                "rounds": 51,
-            }), encoding="utf-8")
-            summary = run_dir / "summary.json"
-            with patch.object(dashboard, "OUTPUT_ROOT", root):
+            for variant in ("explicit_base7", "hint_base7", "hidden_rule_notice"):
+                folder = root / variant
+                folder.mkdir()
+                config = {"model": "gpt-6-luna", "env": "base7", "prompt_variant": variant}
+                (folder / "config.json").write_text(json.dumps(config))
+                (folder / "summary.json").write_text(json.dumps([
+                    {"round": 50, "solve_rate": 0.11, "mean_reward": 2.63}
+                ]))
+            with patch.object(dashboard, "HIDDEN_GAME24_OUTPUTS", root):
                 client = dashboard.app.test_client()
-                for completed_rounds in (1, 50, 51):
-                    with self.subTest(completed_rounds=completed_rounds):
-                        summary.write_text(json.dumps({"rounds_completed": completed_rounds}))
-                        run = client.get("/api/runs").json[0]
-                        self.assertTrue(run["finished"])
-                        self.assertEqual(run["reached_iteration_50"], completed_rounds == 51)
-                summary.unlink()
-                event_path = run_dir / "events.jsonl"
-                event_path.write_text(json.dumps({"event": "round_end", "round": 49}) + "\n"
-                                      + json.dumps({"event": "attempt_end", "round": 50,
-                                                    "sample_id": 0, "detail": "x" * 10000}) + "\n")
-                self.assertFalse(client.get("/api/runs").json[0]["reached_iteration_50"])
-                with event_path.open("a") as stream:
-                    stream.write(json.dumps({"event": "round_end", "round": 50}) + "\n")
-                self.assertTrue(client.get("/api/runs").json[0]["reached_iteration_50"])
+                self.assertIn("Explicit Base 7 Game24", client.get("/").get_data(as_text=True))
+                hidden = client.get("/api/hidden-game24").json
+                self.assertEqual({r["variant"] for r in hidden}, {"hint_base7", "hidden_rule_notice"})
+                explicit, = client.get("/api/hidden-game24?task=game24_explicit_base7").json
+                self.assertEqual(explicit["variant"], "explicit_base7")
+                self.assertTrue(explicit["reached_completion_iteration"])
+                self.assertEqual(explicit["rounds"][0]["success"]["mean"], 11)
+
+    def test_high_effort_dashboard_compares_prompts_and_excludes_other_efforts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, variant, effort, last in [
+                ("explicit", "explicit_base7", "high", 50),
+                ("hidden", "hidden_rule_notice", "high", 21),
+                ("other", "hidden_rule_notice", "medium", 50),
+            ]:
+                folder = root / name
+                folder.mkdir()
+                config = {"model": "gpt-6-luna", "env": "base7", "prompt_variant": variant,
+                          "reasoning_effort": effort}
+                (folder / "config.json").write_text(json.dumps(config))
+                (folder / "summary.json").write_text(json.dumps([
+                    {"round": last, "solve_rate": 0.1, "mean_reward": 2}
+                ]))
+            with patch.object(dashboard, "HIDDEN_GAME24_OUTPUTS", root):
+                client = dashboard.app.test_client()
+                self.assertIn("High Effort Game24", client.get("/").get_data(as_text=True))
+                runs = client.get("/api/hidden-game24?task=game24_high_effort").json
+                self.assertEqual([r["id"] for r in runs], ["saved/explicit", "saved/hidden"])
+                self.assertTrue(all(r["task"] == "game24_high_effort" for r in runs))
+                self.assertEqual([r["reached_completion_iteration"] for r in runs], [True, False])
+                self.assertIn("Explicit base 7", runs[0]["display_name"])
+                self.assertIn("Hidden-rule notice", runs[1]["display_name"])
+
+    def test_dashboard_distinguishes_effort_feedback_and_repeated_runs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = {"model": "gpt-6-luna", "env": "base7", "prompt_variant": "hidden_rule_notice"}
+            high = {"reasoning_effort": "high", "feedback": "numeric"}
+            for name, overrides in {
+                "baseline": {}, "high": high, "french": {**high, "feedback": "fr"},
+                "empty": {**high, "no_reward": True}, "repeat": high,
+            }.items():
+                folder = root / name
+                folder.mkdir()
+                (folder / "config.json").write_text(json.dumps({**settings, **overrides}))
+                (folder / "summary.json").write_text("[]")
+            with patch.object(dashboard, "HIDDEN_GAME24_OUTPUTS", root):
+                runs = dashboard.app.test_client().get("/api/hidden-game24").json
+            names = {run["id"]: run["display_name"] for run in runs}
+            self.assertEqual(len(set(names.values())), 5)
+            self.assertEqual(names["saved/baseline"],
+                             "GPT-6 Luna · Base 7 · Hidden-rule notice · Normal reward · Numeric feedback")
+            prefix = "GPT-6 Luna · High effort · Base 7 · Hidden-rule notice · "
+            self.assertEqual(names["saved/high"], prefix + "Normal reward · Numeric feedback · Run 1")
+            self.assertEqual(names["saved/repeat"], prefix + "Normal reward · Numeric feedback · Run 2")
+            self.assertEqual(names["saved/french"], prefix + "Normal reward · French feedback")
+            self.assertEqual(names["saved/empty"], prefix + "No reward feedback")
 
     def test_reward_control_runs_have_separate_paths_and_dashboard_labels(self):
         for polarity in ("flipped", "random", "empty"):
@@ -870,6 +1012,8 @@ class FeedbackTests(unittest.TestCase):
                     listed = dashboard.app.test_client().get("/api/runs").json
                 self.assertEqual(len(listed), 1)
                 self.assertEqual(listed[0]["reward_polarity"], polarity)
+                expected = "No reward feedback" if polarity == "empty" else f"{polarity.capitalize()} reward · Numeric feedback"
+                self.assertEqual(listed[0]["display_name"], f"test · {expected}")
 
     def test_plot_reads_numeric_rewards(self):
         with tempfile.TemporaryDirectory() as temporary:

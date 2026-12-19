@@ -58,7 +58,7 @@ PY
     run_args=(--resume "$RESUME_DIR" --sciworld-resume-mode "${RESUME_MODE:-auto}")
 else
     run_args=(
-        --task sciworld --provider cliproxy --model gpt6luna
+        --task sciworld --sciworld-variant "${SCIWORLD_VARIANT:-original}" --provider cliproxy --model gpt6luna
         --feedback numeric --reward-polarity flipped
         --samples "${SAMPLES:-29}" --rounds "${ROUNDS:-40}"
         --bootstrap-attempts "${BOOTSTRAP_ATTEMPTS:-2}"

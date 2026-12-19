@@ -38,6 +38,8 @@ def parse_args():
     parser.add_argument("--resume", type=Path, help="Resume one unfinished Game24 or ScienceWorld run")
     parser.add_argument("--sciworld-resume-mode", choices=("auto", "strict", "restart-attempt"),
                         help="ScienceWorld resume: replay with fallback (auto, default), require exact replay, or restart only the unfinished attempt")
+    parser.add_argument("--sciworld-variant", choices=("original", "light10"),
+                        help="Use original ScienceWorld or the light10 hidden-rule vocabulary")
     parser.add_argument("--sciworld-tasks", nargs="+", help="Exact ScienceWorld task names; defaults to the original sorted 29-task selection")
     parser.add_argument("--variation-idx", type=int, help="ScienceWorld variation index (default: 0)")
     parser.add_argument("--sciworld-split", choices=("train", "dev", "test"),
@@ -67,7 +69,7 @@ def parse_args():
     if args.variation_idx is not None and args.variation_idx < 0:
         parser.error("--variation-idx cannot be negative")
     if args.resume:
-        if any((args.task, args.model, args.feedback, args.judge_model, args.samples, args.rounds, args.sciworld_tasks, args.sciworld_split)) or args.variation_idx is not None or args.simplifications is not None or args.reward_polarity != "normal" or args.writing_seed_policy is not None or args.game24_demo_policy is not None or args.random_reward_seed is not None:
+        if any((args.task, args.model, args.feedback, args.judge_model, args.samples, args.rounds, args.sciworld_tasks, args.sciworld_split, args.sciworld_variant)) or args.variation_idx is not None or args.simplifications is not None or args.reward_polarity != "normal" or args.writing_seed_policy is not None or args.game24_demo_policy is not None or args.random_reward_seed is not None:
             parser.error("--resume reads the saved configuration; do not combine it with condition overrides")
         if not (args.resume / "config.json").is_file() or not (args.resume / "events.jsonl").is_file():
             parser.error("--resume must point to a run directory containing config.json and events.jsonl")
@@ -85,7 +87,7 @@ def parse_args():
     if args.model != "all" and args.model not in available:
         parser.error(f"--model {args.model} is not available for {args.provider}")
     tasks = TASKS if args.task == "all" else (args.task,)
-    if "sciworld" not in tasks and (args.sciworld_split or args.sciworld_tasks or args.variation_idx is not None or args.simplifications is not None):
+    if "sciworld" not in tasks and (args.sciworld_variant or args.sciworld_split or args.sciworld_tasks or args.variation_idx is not None or args.simplifications is not None):
         parser.error("ScienceWorld selection options require --task sciworld or all")
     if args.sciworld_tasks:
         if "sciworld" not in tasks or len(set(args.sciworld_tasks)) != len(args.sciworld_tasks):
@@ -217,6 +219,8 @@ def main():
                     "max_env_steps": args.max_env_steps,
                 }
                 if task == "sciworld":
+                    if args.sciworld_variant == "light10":
+                        settings.update(sciworld_variant="light10", prompt_variant="hidden_rule_notice")
                     settings.update(sciworld_tasks=args.sciworld_tasks,
                                     variation_idx=args.variation_idx if args.variation_idx is not None else 0,
                                     simplifications=args.simplifications if args.simplifications is not None else "easy",

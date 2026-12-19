@@ -7,6 +7,7 @@ from pathlib import Path
 
 from openai import APIStatusError
 
+from .sciworld_light import NOTICE, translators
 from .feedback import format_feedback
 from .reward_polarity import shown_reward
 from .sciworld_resume import (API400_FIRST_STEP_RETRY_DELAYS, api400_backtrack_limit,
@@ -159,13 +160,22 @@ def _attempt(env, history, config, settings, client, log, *, sample_id: int, rou
 
 def _attempt_once(env, history, config, settings, client, log, *, sample_id: int, round_idx: int, bootstrap: bool, raw_icl, saved):
     env.reset()
+    light = settings.get("sciworld_variant") == "light10"
     task_description = env.env.taskdescription()
+    prefix = config.task_prompt_cot.format(available_actions=config.available_actions)
+    if light:
+        encode, decode = translators(env.task.sub_task_name)
+        prefix = NOTICE + "\n" + encode(prefix)
+        task_description = encode(task_description)
     reward_polarity = settings.get("reward_polarity", "normal")
     include_rewards = reward_polarity != "empty"
     if bootstrap:
         messages = copy.deepcopy(raw_icl[0])
+        if light:
+            for message in messages:
+                message["content"] = encode(message["content"])
         messages[0]["content"] = (
-            config.task_prompt_cot.format(available_actions=config.available_actions)
+            prefix
             + "\n<Attempts>\nHere is an example:\n" + messages[0]["content"]
         )
         messages[-1]["content"] += (
@@ -182,7 +192,7 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
                 "Look at the previous attempts and use their actions and observations to complete the task."
                 + config.neutral_round_instruction
             )
-        prompt = config.task_prompt_cot.format(available_actions=config.available_actions)
+        prompt = prefix
         previous = _history_block(history, settings["history"], include_rewards=include_rewards)
         if previous:
             prompt += "\n<Attempts>\n" + previous + "\n</Attempts>"
@@ -204,7 +214,10 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
                               raw_prompt=raw_messages, model_response=output)
             log.emit("generation", **generation)
             saved["generations"][step_idx + 1] = generation
-        observation, state = env.step(output)
+        # Match actions and resolve numbered clarifications in simulator vocabulary.
+        observation, state = env.step(decode(output) if light else output)
+        if light:
+            observation = encode(observation)
         reward = int(state.reward)
         shown = shown_reward("sciworld", reward, reward_polarity,
                              step=step_idx + 1, random_seed=settings.get("random_reward_seed", 0),
@@ -231,9 +244,10 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
         if state.finished:
             break
         feedback = f" (Reward: {format_feedback(shown)})" if include_rewards else ""
+        objects = ", ".join(env.env.get_possible_objects())
         messages.append({
             "role": "user", "content": observation + feedback + "\nAvailable objects: "
-            + ", ".join(env.env.get_possible_objects()) + "\n" + config.available_actions,
+            + (encode(objects) if light else objects) + "\n" + config.available_actions,
         })
     total = sum(item["reward"] for item in steps)
     shown_total = sum(item["shown_reward"] for item in steps) if include_rewards else None
