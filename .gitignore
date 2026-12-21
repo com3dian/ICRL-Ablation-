@@ -47,6 +47,7 @@ ENV/
 *.pkl
 *.log
 *.csv
+!/experiments/sciworld_custom/rulebooks/frequency_30.csv
 *.dat
 *.out
 *.pid

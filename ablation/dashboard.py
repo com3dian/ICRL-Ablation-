@@ -570,6 +570,8 @@ def _run_name(run: dict) -> str:
         parts.append(f"{effort.capitalize()} effort" if effort != "none" else "Reasoning off")
     if run["task"] == "sciworld" and run.get("sciworld_variant") == "light10":
         parts.append("Light 10% · Hidden-rule notice")
+    elif run["task"] == "sciworld" and run.get("sciworld_variant") == "moderate30":
+        parts.append("Moderate 30% · Hidden-rule notice")
     if run["task"] == EXPLICIT_BASE7_TASK:
         parts.append("Explicit base 7")
     elif run["task"] == HIDDEN_GAME24_TASK:

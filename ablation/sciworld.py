@@ -159,20 +159,24 @@ def _attempt(env, history, config, settings, client, log, *, sample_id: int, rou
 
 def _attempt_once(env, history, config, settings, client, log, *, sample_id: int, round_idx: int, bootstrap: bool, raw_icl, saved):
     env.reset()
-    light = settings.get("sciworld_variant") == "light10"
+    variant = settings.get("sciworld_variant", "original")
+    custom = variant in ("light10", "moderate30")
+    actions = config.available_actions
     task_description = env.env.taskdescription()
     prefix = config.task_prompt_cot.format(available_actions=config.available_actions)
-    if light:
+    if custom:
         from experiments.sciworld_custom.translator import NOTICE, translators
 
-        encode, decode = translators(env.task.sub_task_name)
+        encode, decode = translators(env.task.sub_task_name, variant)
+        if variant == "moderate30":
+            actions = encode(actions)
         prefix = NOTICE + "\n" + encode(prefix)
         task_description = encode(task_description)
     reward_polarity = settings.get("reward_polarity", "normal")
     include_rewards = reward_polarity != "empty"
     if bootstrap:
         messages = copy.deepcopy(raw_icl[0])
-        if light:
+        if custom:
             for message in messages:
                 message["content"] = encode(message["content"])
         messages[0]["content"] = (
@@ -216,8 +220,8 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
             log.emit("generation", **generation)
             saved["generations"][step_idx + 1] = generation
         # Match actions and resolve numbered clarifications in simulator vocabulary.
-        observation, state = env.step(decode(output) if light else output)
-        if light:
+        observation, state = env.step(decode(output) if custom else output)
+        if custom:
             observation = encode(observation)
         reward = int(state.reward)
         shown = shown_reward("sciworld", reward, reward_polarity,
@@ -248,7 +252,7 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
         objects = ", ".join(env.env.get_possible_objects())
         messages.append({
             "role": "user", "content": observation + feedback + "\nAvailable objects: "
-            + (encode(objects) if light else objects) + "\n" + config.available_actions,
+            + (encode(objects) if custom else objects) + "\n" + actions,
         })
     total = sum(item["reward"] for item in steps)
     shown_total = sum(item["shown_reward"] for item in steps) if include_rewards else None

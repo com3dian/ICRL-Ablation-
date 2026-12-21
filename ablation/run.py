@@ -24,7 +24,7 @@ DATA_ROOT = Path(__file__).resolve().parent / "data"
 def parse_args(*, custom_sciworld=False):
     parser = argparse.ArgumentParser(description=__doc__)
     if custom_sciworld:
-        parser.description = "Run the ScienceWorld light10 hidden-rule experiment."
+        parser.description = "Run a ScienceWorld hidden-rule experiment."
     else:
         parser.add_argument("--task", choices=(*TASKS, "all"))
     parser.add_argument("--model", choices=(*MODELS, "all"))
@@ -42,10 +42,11 @@ def parse_args(*, custom_sciworld=False):
     parser.add_argument("--sciworld-resume-mode", choices=("auto", "strict", "restart-attempt"),
                         help="ScienceWorld resume: replay with fallback (auto, default), require exact replay, or restart only the unfinished attempt")
     if custom_sciworld:
-        parser.set_defaults(task=None, sciworld_variant=None)
+        parser.set_defaults(task=None)
+        parser.add_argument("--sciworld-variant", choices=("light10", "moderate30"))
     else:
-        parser.add_argument("--sciworld-variant", choices=("original", "light10"),
-                            help="Use original ScienceWorld or the light10 hidden-rule vocabulary")
+        parser.add_argument("--sciworld-variant", choices=("original", "light10", "moderate30"),
+                            help="Use original ScienceWorld or a hidden-rule vocabulary")
     parser.add_argument("--sciworld-tasks", nargs="+", help="Exact ScienceWorld task names; defaults to the original sorted 29-task selection")
     parser.add_argument("--variation-idx", type=int, help="ScienceWorld variation index (default: 0)")
     parser.add_argument("--sciworld-split", choices=("train", "dev", "test"),
@@ -81,7 +82,7 @@ def parse_args(*, custom_sciworld=False):
             parser.error("--resume must point to a run directory containing config.json and events.jsonl")
         return args
     if custom_sciworld:
-        args.task, args.sciworld_variant = "sciworld", "light10"
+        args.task, args.sciworld_variant = "sciworld", args.sciworld_variant or "light10"
     if args.sciworld_resume_mode is not None:
         parser.error("--sciworld-resume-mode requires --resume")
     if args.random_reward_seed is not None and args.reward_polarity != "random":
@@ -165,8 +166,8 @@ def main(*, custom_sciworld=False):
         run_dir = args.resume.resolve()
         try:
             settings = _resume_settings(run_dir, args.game24_data)
-            if custom_sciworld and (settings["task"] != "sciworld" or settings.get("sciworld_variant") != "light10"):
-                raise ValueError("This entry point resumes only ScienceWorld light10 runs")
+            if custom_sciworld and (settings["task"] != "sciworld" or settings.get("sciworld_variant") not in ("light10", "moderate30")):
+                raise ValueError("This entry point resumes only custom ScienceWorld runs")
             if args.sciworld_resume_mode is not None and settings["task"] != "sciworld":
                 raise ValueError("--sciworld-resume-mode applies only to ScienceWorld")
             if settings["task"] == "sciworld":
@@ -229,8 +230,8 @@ def main(*, custom_sciworld=False):
                     "max_env_steps": args.max_env_steps,
                 }
                 if task == "sciworld":
-                    if args.sciworld_variant == "light10":
-                        settings.update(sciworld_variant="light10", prompt_variant="hidden_rule_notice")
+                    if args.sciworld_variant in ("light10", "moderate30"):
+                        settings.update(sciworld_variant=args.sciworld_variant, prompt_variant="hidden_rule_notice")
                     settings.update(sciworld_tasks=args.sciworld_tasks,
                                     variation_idx=args.variation_idx if args.variation_idx is not None else 0,
                                     simplifications=args.simplifications if args.simplifications is not None else "easy",

@@ -1,4 +1,4 @@
-"""Run ScienceWorld light10 with the shared ablation runner."""
+"""Run custom ScienceWorld conditions with the shared ablation runner."""
 
 import sys
 from pathlib import Path

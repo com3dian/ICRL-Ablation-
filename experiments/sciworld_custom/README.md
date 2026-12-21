@@ -42,3 +42,16 @@ Keep the original vocabulary and notice when resuming. The saved configuration i
 ```bash
 python -m unittest discover -s experiments/sciworld_custom/tests
 ```
+
+## Run moderate30
+
+The [30% rulebook](rulebooks/rulebook_30%25.md) lists the mappings, the 29 tasks and the [reference frequency snapshot](rulebooks/frequency_30.csv). The [moderate vocabulary](configs/moderate30.json) extends light10. Select one launch method per run.
+
+```bash
+python -m experiments.sciworld_custom.sciworld_hidden_icrl --sciworld-variant moderate30 --provider cliproxy --model gpt6luna --feedback numeric
+SCIWORLD_VARIANT=moderate30 sbatch jobs/sciworld_luna_normal.sbatch
+```
+
+The same setting works with the flipped, random and empty jobs. Results go under `experiments/sciworld_custom/outputs/moderate30/`. The custom runner defaults to light10. Resume from the saved directory without specifying a variant.
+
+To repeat the vocabulary audit using the installed simulator and Java, run `python -m experiments.sciworld_custom.audit_vocabulary > /tmp/scienceworld-frequency.csv`. Reference routes may vary between runs. This audit makes no model calls.
