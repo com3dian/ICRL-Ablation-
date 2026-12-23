@@ -1,6 +1,9 @@
-"""ICRL on hidden-rule Game of 24 (ops_swap / base3 / base7).
+"""ICRL on hidden-rule Game of 24 and Sudoku.
 
-The prompt is built exactly like experiments/game24/game24_icrl.py (same few-shot
+For Sudoku, see experiments/sudoku/README.md. For a local smoke test:
+    python game24_hidden_icrl.py --env sudoku_k45 --diagonal hidden --backend mock --rounds 2 --num_samples 3
+
+The Game24 prompt is built exactly like experiments/game24/game24_icrl.py (same few-shot
 file, same instructions, same <attempt> format with per-step rewards). Only two
 things differ:
     1. puzzles come from data/<env>.json (built by build_datasets.py)
@@ -39,6 +42,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from ablation.reward_polarity import shown_reward
+from experiments.sudoku import sudoku
 from experiments.game24_custom.game24_envs import (
     ENVS, HIDDEN_RULE_ENVS, _normal_plan, load_dataset, make_env,
 )
@@ -56,7 +60,9 @@ format_instruction = " Only make one attempt, and put your answer in `<answer>**
 
 def parse_args():
     p = argparse.ArgumentParser()
-    p.add_argument("--env", choices=list(ENVS), required=True)
+    p.add_argument("--env", choices=[*ENVS, *sudoku.SUDOKU_ENVS], required=True)
+    p.add_argument("--diagonal", choices=("standard", "hidden", "explicit"),
+                   help="Sudoku rules. Hidden and explicit share Sudoku X puzzles.")
     p.add_argument("--dataset", choices=HIDDEN_RULE_ENVS, default=None,
                    help="puzzle set to use (default: same as --env; required for --env normal)")
     p.add_argument("--rounds", type=int, default=51)              # original: n=51
@@ -102,10 +108,21 @@ def parse_args():
     p.add_argument("--reasoning-effort", choices=["none", "low", "medium", "high", "xhigh", "max"],
                    help="Cliproxy reasoning effort (Luna defaults to none)")
     # output
-    p.add_argument("--output_dir", default=str(HERE / "outputs"))
+    p.add_argument("--output_dir")
     p.add_argument("--resume-date", help="Continue the unique matching run from YYYYMMDD in a new directory")
     p.add_argument("--tag", default="")
     args = p.parse_args()
+    is_sudoku = args.env in sudoku.SUDOKU_ENVS
+    if is_sudoku:
+        if args.dataset or args.prompt_variant != "official":
+            p.error("Sudoku selects its dataset and prompt through --env and --diagonal")
+        if args.no_reward and args.zero_reward:
+            p.error("Choose either --no_reward or --zero_reward")
+        args.diagonal = args.diagonal or "standard"
+    elif args.diagonal:
+        p.error("--diagonal requires a Sudoku environment")
+    if args.output_dir is None:
+        args.output_dir = str((sudoku.HERE if is_sudoku else HERE) / "outputs")
     if args.reasoning_effort is not None and args.backend != "cliproxy":
         p.error("--reasoning-effort requires --backend cliproxy")
     if args.reward_polarity != "normal" and (args.no_reward or args.zero_reward):
@@ -122,6 +139,8 @@ def parse_args():
 def make_generator(args, env):
     """Returns gen(prompts) -> list of (text, reasoning). reasoning is '' unless thinking is enabled."""
     if args.backend == "mock":
+        if isinstance(env, sudoku.SudokuEnv):
+            return env.mock
         # Pretends to be a model that believes normal arithmetic: always writes a
         # correct-looking normal solution. Only for checking the pipeline.
         def gen(prompts):
@@ -225,6 +244,8 @@ def format_attempt(demo, args):
 
 
 def build_prompt(few_shot, sample, round_idx, args):
+    if args.env in sudoku.SUDOKU_ENVS:
+        return sudoku.build_prompt(few_shot, sample, round_idx, args)
     prompt = (args.prompt_prefix + "\n\n" if args.prompt_prefix else "") + few_shot
     demos = sample["weak_demos"]
     if args.max_attempts_in_context is not None:
@@ -271,38 +292,53 @@ def feedback_scores(result, polarity, *, random_seed, sample_id, round_idx):
 # ---------------------------------------------------------------------------
 def main():
     args = parse_args()
+    is_sudoku = args.env in sudoku.SUDOKU_ENVS
+    max_reward = sudoku.MAX_REWARD if is_sudoku else 19
     if args.feedback == "numeric":
-        render_reward = "{:.2f}".format
+        render_reward = str if is_sudoku else "{:.2f}".format
     else:
         from ablation.feedback import spell_reward
 
         render_reward = partial(spell_reward, language=args.feedback)
-    env = make_env(args.env)
-    if args.dataset is None:
-        assert args.env != "normal", "--env normal needs --dataset (whose puzzles to play normally)"
-        args.dataset = args.env
-    questions = load_dataset(args.dataset)[: args.num_samples]
-    with open(args.prompt_config) as f:
-        variants = {k: v for k, v in json.load(f).items() if not k.startswith("_")}
-    if args.prompt_variant not in variants:
-        raise SystemExit(f"unknown --prompt_variant {args.prompt_variant!r}; choices: {list(variants)}")
-    args.extra_instruction = variants[args.prompt_variant].get("extra_instruction", "")
-    args.prompt_prefix = variants[args.prompt_variant].get("prompt_prefix", "")
-    few_shot = FEW_SHOT_FILE.read_text()
-    if args.no_reward:
-        few_shot = "".join(
-            line for line in few_shot.splitlines(keepends=True)
-            if not line.lstrip().startswith("**Reward**:")
-        )
-    elif args.feedback != "numeric":
-        few_shot = re.sub(
-            r"(?m)^(\*\*Reward\*\*:[ \t]*)(-?\d+)(?=[ \t]*$)",
-            lambda match: match[1] + render_reward(int(match[2])),
-            few_shot,
-        )
+    if is_sudoku:
+        env = sudoku.SudokuEnv(args.env, args.diagonal)
+        args.dataset = env.dataset
+        questions = list(env.items)[:args.num_samples]
+        if len(questions) != args.num_samples:
+            raise SystemExit(f"Dataset has only {len(questions)} puzzles")
+        few_shot = env.instructions
+    else:
+        env = make_env(args.env)
+        if args.dataset is None:
+            assert args.env != "normal", "--env normal needs --dataset (whose puzzles to play normally)"
+            args.dataset = args.env
+        questions = load_dataset(args.dataset)[: args.num_samples]
+        with open(args.prompt_config) as f:
+            variants = {k: v for k, v in json.load(f).items() if not k.startswith("_")}
+        if args.prompt_variant not in variants:
+            raise SystemExit(f"unknown --prompt_variant {args.prompt_variant!r}; choices: {list(variants)}")
+        args.extra_instruction = variants[args.prompt_variant].get("extra_instruction", "")
+        args.prompt_prefix = variants[args.prompt_variant].get("prompt_prefix", "")
+        few_shot = FEW_SHOT_FILE.read_text()
+        if args.no_reward:
+            few_shot = "".join(
+                line for line in few_shot.splitlines(keepends=True)
+                if not line.lstrip().startswith("**Reward**:")
+            )
+        elif args.feedback != "numeric":
+            few_shot = re.sub(
+                r"(?m)^(\*\*Reward\*\*:[ \t]*)(-?\d+)(?=[ \t]*$)",
+                lambda match: match[1] + render_reward(int(match[2])),
+                few_shot,
+            )
     generate = make_generator(args, env)
 
-    env_tag = args.env if args.dataset == args.env else f"{args.env}-on-{args.dataset}"
+    if is_sudoku:
+        env_tag = f"{args.env}_{args.diagonal}"
+        if args.zero_reward:
+            env_tag += "_zero_reward"
+    else:
+        env_tag = args.env if args.dataset == args.env else f"{args.env}-on-{args.dataset}"
     if args.enable_thinking:
         env_tag += "_thinking"
     if args.reasoning_effort:
@@ -364,15 +400,22 @@ def main():
         totals, solved = [], []
         for sample_id, (s, prompt, (gen, reasoning)) in enumerate(zip(samples, prompts, generations)):
             answer = extract_answer(gen)
+            if is_sudoku:
+                answer = sudoku.canonical(sudoku.parse_entries(answer or sudoku.fallback_answer(gen)))
             res = env.evaluate(s["question"], answer)
-            shown_steps, shown_total = feedback_scores(
-                res, args.reward_polarity, random_seed=args.random_reward_seed,
-                sample_id=sample_id, round_idx=round_idx,
-            )
-            if args.zero_reward:
-                total_text = "0.0" if args.feedback == "numeric" else render_reward(0)
+            if is_sudoku:
+                shown_steps = []
+                shown_total = sudoku.feedback(res["total"], args, sample_id, round_idx)
+                total_text = render_reward(shown_total) if shown_total is not None else ""
             else:
-                total_text = f"{render_reward(shown_total)}. "
+                shown_steps, shown_total = feedback_scores(
+                    res, args.reward_polarity, random_seed=args.random_reward_seed,
+                    sample_id=sample_id, round_idx=round_idx,
+                )
+                if args.zero_reward:
+                    total_text = "0.0" if args.feedback == "numeric" else render_reward(0)
+                else:
+                    total_text = f"{render_reward(shown_total)}. "
             s["weak_demos"].append({
                 "prompt": s["question"],
                 "answer": answer,
@@ -392,6 +435,9 @@ def main():
                 "final_value": res["final_value"],
                 "debug_log": res["debug_log"],  # analysis only, never shown to the model
             })
+            if is_sudoku:
+                s["output"][-1].update(standard_valid=res["standard_valid"],
+                                       diagonal_valid=res["diagonal_valid"], shown_reward=shown_total)
             totals.append(res["total"])
             solved.append(res["solved"])
 
@@ -407,9 +453,11 @@ def main():
             "prompt_chars_max": max(len(p) for p in prompts),
             "seconds": round(time.time() - t0, 1),
         }
+        if is_sudoku:
+            stats.update(sudoku.validity_stats([s["output"][-1] for s in samples]))
         summary.append(stats)
         best_so_far = np.mean([any(o["solved"] for o in s["output"]) for s in samples])
-        print(f"round {round_idx:3d} [{stats['mode']:7s}] mean reward {stats['mean_reward']:6.2f} / 19  "
+        print(f"round {round_idx:3d} [{stats['mode']:7s}] mean reward {stats['mean_reward']:6.2f} / {max_reward}  "
               f"solve {stats['solve_rate']:.1%}  solved-at-least-once {best_so_far:.1%}  "
               f"({stats['seconds']}s, longest prompt {stats['prompt_chars_max']} chars)")
 
