@@ -29,6 +29,7 @@ COMPLETION_ITERATIONS = {
     **dict.fromkeys(CUSTOM_GAME24_TASKS, DEFAULT_COMPLETION_ITERATION),
     "creative_writing": DEFAULT_COMPLETION_ITERATION,
     "sciworld": 39,
+    "hogwarts100": 39,
 }
 MODEL_NAMES = {
     "gpt-6-luna": "GPT-6 Luna", "gpt-5.6-luna": "GPT-5.6 Luna",
@@ -134,7 +135,7 @@ th,td{text-align:left;padding:.55rem;border-bottom:1px solid #e2e8f0;vertical-al
 </style></head><body>
 <h1>ICRL reward ablations</h1><p class="muted">Local runs · refreshes every 2 seconds</p>
 <div class="card"><div class="controls">
-<label>Task<select id="task"><option value="game24">Game24</option>{% for task, title in custom_tasks.items() %}<option value="{{ task }}">{{ title }}</option>{% endfor %}<option value="creative_writing">Creative Writing</option><option value="sciworld">ScienceWorld</option></select></label>
+<label>Task<select id="task"><option value="game24">Game24</option>{% for task, title in custom_tasks.items() %}<option value="{{ task }}">{{ title }}</option>{% endfor %}<option value="creative_writing">Creative Writing</option><option value="sciworld">ScienceWorld</option><option value="hogwarts100">HogwartsWorld 100%</option></select></label>
 <label>Uncertainty band<select id="band"><option value="sem">Standard error</option><option value="std">Standard deviation</option><option value="none">None</option></select></label>
 <label>Band multiplier<select id="bandScale"><option value="1">1×</option><option value="2">2×</option><option value="3">3×</option></select></label>
 <label>Curve<select id="smoothing"><option value="raw">Raw means</option><option value="ema">EMA · all iterations</option><option value="odd">EMA · odd iterations (1, 3, 5, …)</option></select></label>
@@ -658,6 +659,15 @@ def hidden_game24():
     return jsonify(runs)
 
 
+def _dashboard_task(config: dict, run_dir: Path) -> str:
+    task = config["task"]
+    if task == "sciworld":
+        variant = config.get("sciworld_variant")
+        if variant == "hogwarts100":
+            return variant
+    return task
+
+
 @app.get("/api/runs")
 def runs():
     items = []
@@ -666,10 +676,11 @@ def runs():
             config = json.loads(config_file.read_text(encoding="utf-8"))
             run_dir = config_file.parent
             last_iteration = _last_completed_iteration(run_dir)
-            completion_iteration = COMPLETION_ITERATIONS.get(config["task"], DEFAULT_COMPLETION_ITERATION)
+            task = _dashboard_task(config, run_dir)
+            completion_iteration = COMPLETION_ITERATIONS.get(task, DEFAULT_COMPLETION_ITERATION)
             items.append({
                 "id": prefix + str(run_dir.relative_to(root)),
-                "task": config["task"], **_run_settings(config),
+                "task": task, **_run_settings(config),
                 "model_alias": config.get("model_alias", config["model"]),
                 "started_at": _started_at(run_dir, config_file),
                 "status": _run_status(run_dir),
@@ -714,15 +725,16 @@ def metrics():
     run_dir = _run_dir(request.args.get("run", ""))
     config = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     path = run_dir / "events.jsonl"
+    task = _dashboard_task(config, run_dir)
     expected_samples = config["samples"]
     if not path.exists():
-        return jsonify({"task": config["task"], "expected_samples": expected_samples, "rounds": []})
+        return jsonify({"task": task, "expected_samples": expected_samples, "rounds": []})
     stat = path.stat()
     key = str(path)
     with _metric_lock:
         state = _metric_cache.get(key)
         if state is None or state["inode"] != stat.st_ino or stat.st_size < state["offset"]:
-            state = {"inode": stat.st_ino, "offset": 0, "task": config["task"], "rounds": {}}
+            state = {"inode": stat.st_ino, "offset": 0, "task": task, "rounds": {}}
             _metric_cache[key] = state
         _update_metrics(path, state)
         rounds = []
@@ -735,7 +747,7 @@ def metrics():
                 "success": _mean_sem(bucket["success"]),
                 "steps": [_mean_sem(score) for score in bucket["steps"]],
             })
-    return jsonify({"task": config["task"], "expected_samples": expected_samples, "rounds": rounds})
+    return jsonify({"task": task, "expected_samples": expected_samples, "rounds": rounds})
 
 
 def main():

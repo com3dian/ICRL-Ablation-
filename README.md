@@ -22,6 +22,7 @@ This repository contains the code for reproducing the results in the paper "Rewa
 │   ├── math/                             # Math Competitions (AIME/HMMT)
 │   ├── game24_custom/                    # Hidden-rule Game of 24
 │   ├── sciworld/                         # ScienceWorld
+│   ├── hogwartsworld/                    # HogwartsWorld text benchmark (30 tasks)
 │   └── sciworld_custom/                  # ScienceWorld vocabulary variants
 ├── analysis/                             # Analysis experiments & visualization
 │   ├── attention_analysis/               # Reward-sensitive attention heads
@@ -51,6 +52,8 @@ uv pip install -r requirements/requirements_creative_writing_game24.txt
 ```
 
 ## Text-reward ablation (SURF or Cliproxy smoke tests)
+
+[HogwartsWorld 100%](experiments/hogwartsworld/README.md) provides 30 standalone Python environments through `--task sciworld --sciworld-variant hogwarts100`. The [English rulebook](experiments/hogwartsworld/RULEBOOK.md) describes the task mapping, variation controls and scoring. Run `python -m experiments.hogwartsworld 1` for an offline example.
 
 The separate [`ablation/`](ablation/) runner tests the three integer-reward tasks—Game of 24, Creative Writing, and ScienceWorld—with the reward *shown to the model* as a number (`numeric` baseline) or written in English (`en`), French (`fr`), or Chinese (`zh`). It uses [`dowhen`](https://pypi.org/project/dowhen/) at the reward-label boundary. Evaluation and aggregation retain the original integer value; only the feedback rendered in the model prompt changes. Game24's separate accuracy and format diagnostics are logged but are not added to its judge-return reward. Math is excluded because its soft reward is not always an integer.
 

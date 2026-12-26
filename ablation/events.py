@@ -42,7 +42,7 @@ class EventLog:
     def __init__(self, task: str, model_alias: str, feedback: str, config: dict):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         root = OUTPUT_ROOT / task
-        if task == "sciworld" and config.get("sciworld_variant") in ("light10", "moderate30"):
+        if task == "sciworld" and config.get("sciworld_variant") in ("light10", "moderate30", "hogwarts100"):
             root = CUSTOM_SCIWORLD_OUTPUTS / config["sciworld_variant"]
         self.path = root / model_alias / feedback
         polarity = config.get("reward_polarity", "normal")

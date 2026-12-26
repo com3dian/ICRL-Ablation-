@@ -164,6 +164,8 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
     actions = config.available_actions
     task_description = env.env.taskdescription()
     prefix = config.task_prompt_cot.format(available_actions=config.available_actions)
+    if variant == "hogwarts100":
+        prefix += f" You have {settings['max_env_steps']} commands per attempt."
     if custom:
         from experiments.sciworld_custom.translator import NOTICE, translators
 
@@ -190,13 +192,15 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
     else:
         if round_idx % 2 == 0:
             instruction = config.exploration_instruction
-        elif include_rewards:
-            instruction = config.exploitation_instruction
-        else:
+        elif settings.get("_legacy_sciworld_prompt"):
+            # Only for replaying CLI runs created before instructions were matched.
             instruction = (
+                config.exploitation_instruction if include_rewards else
                 "Look at the previous attempts and use their actions and observations to complete the task."
                 + config.neutral_round_instruction
             )
+        else:
+            instruction = "Use what you learned from previous attempts. " + config.neutral_round_instruction.strip()
         prompt = prefix
         previous = _history_block(history, settings["history"], include_rewards=include_rewards)
         if previous:
@@ -249,6 +253,9 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
         if state.finished:
             break
         feedback = f" (Reward: {format_feedback(shown)})" if include_rewards else ""
+        if variant == "hogwarts100":
+            messages.append({"role": "user", "content": observation + feedback + "\n" + actions})
+            continue
         objects = ", ".join(env.env.get_possible_objects())
         messages.append({
             "role": "user", "content": observation + feedback + "\nAvailable objects: "
@@ -268,7 +275,10 @@ def _attempt_once(env, history, config, settings, client, log, *, sample_id: int
 
 
 def run(settings: dict, client, log):
-    SciWorldConfig, load_envs, raw_icl = _original_components()
+    if settings.get("sciworld_variant") == "hogwarts100":
+        from experiments.hogwartsworld.runner import Config as SciWorldConfig, load_envs, raw_icl
+    else:
+        SciWorldConfig, load_envs, raw_icl = _original_components()
     config = SciWorldConfig()
     config.max_env_steps = settings["max_env_steps"]
     config.use_openai_embedding = False

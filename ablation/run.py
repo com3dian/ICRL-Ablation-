@@ -43,10 +43,10 @@ def parse_args(*, custom_sciworld=False):
                         help="ScienceWorld resume: replay with fallback (auto, default), require exact replay, or restart only the unfinished attempt")
     if custom_sciworld:
         parser.set_defaults(task=None)
-        parser.add_argument("--sciworld-variant", choices=("light10", "moderate30"))
+        parser.add_argument("--sciworld-variant", choices=("light10", "moderate30", "hogwarts100"))
     else:
-        parser.add_argument("--sciworld-variant", choices=("original", "light10", "moderate30"),
-                            help="Use original ScienceWorld or a hidden-rule vocabulary")
+        parser.add_argument("--sciworld-variant", choices=("original", "light10", "moderate30", "hogwarts100"),
+                            help="Select the ScienceWorld vocabulary or the HogwartsWorld simulator")
     parser.add_argument("--sciworld-tasks", nargs="+", help="Exact ScienceWorld task names; defaults to the original sorted 29-task selection")
     parser.add_argument("--variation-idx", type=int, help="ScienceWorld variation index (default: 0)")
     parser.add_argument("--sciworld-split", choices=("train", "dev", "test"),
@@ -55,7 +55,7 @@ def parse_args(*, custom_sciworld=False):
     parser.add_argument("--game24-data", type=Path, help="Puzzle CSV; defaults to ablation/data/24.csv for new runs; also overrides the saved path with --resume")
     parser.add_argument("--writing-data", type=Path, default=DATA_ROOT / "data_100_random_text.txt", help="Writing prompts; defaults to ablation/data/data_100_random_text.txt")
     parser.add_argument("--start-index", type=int, default=900, help="Game24 offset, matching the original experiment")
-    parser.add_argument("--samples", type=int, help="Samples per task; defaults are 100, 100, and 29")
+    parser.add_argument("--samples", type=int, help="Samples per task; defaults are 100, 100, and 29 (30 for hogwarts100)")
     parser.add_argument("--rounds", type=int, help="Override task defaults: 51 for Game24/Writing, 40 for ScienceWorld")
     parser.add_argument("--history", type=int, help="Max prior attempts in prompt; default: original task setting")
     parser.add_argument("--bootstrap-attempts", type=int, default=2, help="ScienceWorld initial attempts")
@@ -98,6 +98,15 @@ def parse_args(*, custom_sciworld=False):
     tasks = TASKS if args.task == "all" else (args.task,)
     if "sciworld" not in tasks and (args.sciworld_variant or args.sciworld_split or args.sciworld_tasks or args.variation_idx is not None or args.simplifications is not None):
         parser.error("ScienceWorld selection options require --task sciworld or all")
+    if args.sciworld_variant == "hogwarts100":
+        from experiments.hogwartsworld import TASKS as hogwarts_tasks
+        if args.sciworld_split or args.simplifications is not None:
+            parser.error("hogwarts100 does not use ScienceWorld splits or simplifications")
+        if args.samples and args.samples > len(hogwarts_tasks):
+            parser.error("hogwarts100 has 30 tasks")
+        for name in args.sciworld_tasks or []:
+            if name not in hogwarts_tasks:
+                parser.error(f"Unknown HogwartsWorld task {name}")
     if args.sciworld_tasks:
         if "sciworld" not in tasks or len(set(args.sciworld_tasks)) != len(args.sciworld_tasks):
             parser.error("--sciworld-tasks requires ScienceWorld and unique task names")
@@ -134,12 +143,18 @@ def _run_task(task: str, settings: dict, client, log):
     return run(settings, client, log)
 
 
+def _world_reward_policy(variant):
+    return "hogwarts_milestone_delta_v2" if variant == "hogwarts100" else REWARD_POLICY
+
+
 def _resume_settings(run_dir: Path, game24_data: Path | None = None) -> dict:
     settings = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
     if settings["task"] == "sciworld":
         if game24_data is not None:
             raise ValueError("--game24-data does not apply to ScienceWorld")
-        if settings.get("sciworld_reward_policy") != REWARD_POLICY:
+        if settings.get("sciworld_reward_policy") != _world_reward_policy(settings.get("sciworld_variant")):
+            if settings.get("sciworld_variant") == "hogwarts100":
+                raise ValueError("HogwartsWorld protocol changed. Resume with the original code or start a new v2 run.")
             raise ValueError("This ScienceWorld run predates the corrected reward policy; start a new matched run")
         for package, saved_version in settings.get("sciworld_dependencies", {}).items():
             if version(package) != saved_version:
@@ -166,12 +181,14 @@ def main(*, custom_sciworld=False):
         run_dir = args.resume.resolve()
         try:
             settings = _resume_settings(run_dir, args.game24_data)
-            if custom_sciworld and (settings["task"] != "sciworld" or settings.get("sciworld_variant") not in ("light10", "moderate30")):
+            if custom_sciworld and (settings["task"] != "sciworld" or settings.get("sciworld_variant") not in ("light10", "moderate30", "hogwarts100")):
                 raise ValueError("This entry point resumes only custom ScienceWorld runs")
             if args.sciworld_resume_mode is not None and settings["task"] != "sciworld":
                 raise ValueError("--sciworld-resume-mode applies only to ScienceWorld")
             if settings["task"] == "sciworld":
                 settings["_sciworld_resume_mode"] = args.sciworld_resume_mode or "auto"
+                # Preserve the exact instruction in pre-control runs, including pending generations.
+                settings["_legacy_sciworld_prompt"] = "sciworld_prompt_policy" not in settings
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
         client = SurfClient(provider=settings.get("provider", "surf"))
@@ -184,7 +201,7 @@ def main(*, custom_sciworld=False):
                              judge_retry_budgets=[settings["judge_max_tokens"] * 2,
                                                   settings["judge_max_tokens"] * 4])
                 else:
-                    log.emit("run_resume", sciworld_reward_policy=REWARD_POLICY,
+                    log.emit("run_resume", sciworld_reward_policy=settings["sciworld_reward_policy"],
                              sciworld_resume_mode=settings["_sciworld_resume_mode"],
                              sciworld_api400_backtracks=api400_backtrack_limit(settings),
                              sciworld_first_step_400_retry_delays=settings.get(
@@ -230,17 +247,24 @@ def main(*, custom_sciworld=False):
                     "max_env_steps": args.max_env_steps,
                 }
                 if task == "sciworld":
-                    if args.sciworld_variant in ("light10", "moderate30"):
+                    hogwarts = args.sciworld_variant == "hogwarts100"
+                    if hogwarts:
+                        settings.update(sciworld_variant="hogwarts100", prompt_variant="hogwarts100_v2",
+                                        samples=args.samples or 30)
+                    elif args.sciworld_variant in ("light10", "moderate30"):
                         settings.update(sciworld_variant=args.sciworld_variant, prompt_variant="hidden_rule_notice")
-                    settings.update(sciworld_tasks=args.sciworld_tasks,
+                    settings.update(sciworld_prompt_policy="matched_instructions_v1",
+                                    sciworld_tasks=args.sciworld_tasks,
                                     variation_idx=args.variation_idx if args.variation_idx is not None else 0,
                                     simplifications=args.simplifications if args.simplifications is not None else "easy",
                                     sciworld_split=args.sciworld_split,
-                                    sciworld_dependencies={p: version(p) for p in
+                                    sciworld_dependencies={} if hogwarts else {p: version(p) for p in
                                                           ("scienceworld", "sentence-transformers", "transformers", "nltk")},
-                                    sciworld_reward_policy=REWARD_POLICY,
+                                    sciworld_reward_policy=_world_reward_policy(args.sciworld_variant),
                                     sciworld_api400_backtracks=API400_BACKTRACK_LIMIT,
                                     sciworld_first_step_400_retry_delays=list(API400_FIRST_STEP_RETRY_DELAYS))
+                    if hogwarts:
+                        settings["simplifications"] = "none"
                     if args.sciworld_tasks:
                         settings["samples"] = len(args.sciworld_tasks)
                 log = EventLog(task, model_alias, feedback, settings)
